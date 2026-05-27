@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>フローフィールド・アート</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif; margin: 0; overflow: hidden; background: #000; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  canvas { display: block; }
+  .panel {
+    position: fixed; top: 12px; left: 12px;
+    background: rgba(15, 23, 42, 0.85);
+    padding: 14px 16px;
+    border-radius: 14px;
+    color: #f8fafc;
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+    z-index: 10;
+    max-width: 280px;
+  }
+  .panel h1 { font-size: 1.05rem; font-weight: bold; color: #fde68a; margin-bottom: 10px; }
+  .panel label { font-size: 0.75rem; color: #cbd5e1; display: block; margin-top: 8px; }
+  .panel button { background: #0ea5e9; color: white; border: 0; padding: 6px 10px; border-radius: 6px; font-size: 0.78rem; cursor: pointer; margin-right: 4px; margin-top: 4px; }
+  .panel button:hover { background: #0284c7; }
+  .panel input[type=range] { width: 100%; accent-color: #fbbf24; }
+  .palette-row { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; }
+  .palette-btn { width: 44px; height: 26px; border-radius: 5px; border: 2px solid transparent; cursor: pointer; }
+  .palette-btn.active { border-color: #fde68a; transform: scale(1.05); }
+  .stat { font-size: 0.72rem; color: #94a3b8; margin-top: 8px; }
+</style>
+</head>
+<body>
+<canvas id="cv" aria-label="フローフィールドアートキャンバス"></canvas>
+
+<div class="panel" role="region" aria-label="フローフィールドコントロール">
+  <h1>🌬️ フローフィールド</h1>
+
+  <label>パレット</label>
+  <div class="palette-row" id="palette-row" role="radiogroup" aria-label="パレット選択">
+    <button class="palette-btn active" data-p="dawn" style="background: linear-gradient(90deg,#fbcfe8,#fde68a,#fed7aa,#fb7185);" aria-label="dawn" aria-checked="true"></button>
+    <button class="palette-btn" data-p="ocean" style="background: linear-gradient(90deg,#0ea5e9,#22d3ee,#67e8f9,#a5f3fc);" aria-label="ocean" aria-checked="false"></button>
+    <button class="palette-btn" data-p="forest" style="background: linear-gradient(90deg,#14532d,#22c55e,#a3e635,#bef264);" aria-label="forest" aria-checked="false"></button>
+    <button class="palette-btn" data-p="sunset" style="background: linear-gradient(90deg,#7c2d12,#dc2626,#f59e0b,#fbbf24);" aria-label="sunset" aria-checked="false"></button>
+    <button class="palette-btn" data-p="neon" style="background: linear-gradient(90deg,#22d3ee,#f0abfc,#fde047,#a3e635);" aria-label="neon" aria-checked="false"></button>
+  </div>
+
+  <label for="count-slider">粒子数: <span id="count-val" class="mono">200</span></label>
+  <input id="count-slider" type="range" min="50" max="500" value="200" step="10" aria-label="粒子数">
+
+  <label for="scale-slider">フィールド倍率: <span id="scale-val" class="mono">0.005</span></label>
+  <input id="scale-slider" type="range" min="1" max="30" value="5" step="1" aria-label="フィールド倍率">
+
+  <div class="mt-3 flex flex-wrap gap-1">
+    <button id="reset-btn" aria-label="リセット">🔄 Reset</button>
+    <button id="export-btn" aria-label="PNG保存">💾 PNG</button>
+    <button id="pause-btn" aria-label="一時停止">⏸ Pause</button>
+  </div>
+
+  <div class="stat mono" id="stat">particles=200 · scale=0.005</div>
+</div>
+
+<script>
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const KEY = 'flow-field-art:palette';
+
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+let W = window.innerWidth, H = window.innerHeight;
+function resize() {
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = W; cv.height = H;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  initParticles();
+}
+window.addEventListener('resize', resize);
+
+const PALETTES = {
+  dawn:   ['#fbcfe8', '#fde68a', '#fed7aa', '#fb7185', '#f0abfc'],
+  ocean:  ['#0ea5e9', '#22d3ee', '#67e8f9', '#a5f3fc', '#38bdf8'],
+  forest: ['#14532d', '#22c55e', '#a3e635', '#bef264', '#65a30d'],
+  sunset: ['#7c2d12', '#dc2626', '#f59e0b', '#fbbf24', '#fb7185'],
+  neon:   ['#22d3ee', '#f0abfc', '#fde047', '#a3e635', '#fb7185']
+};
+
+let palette = 'dawn';
+let particleCount = 200;
+let scale = 0.005;
+let paused = false;
+let timeT = 0;
+
+let particles = [];
+
+function loadPalette() {
+  const saved = localStorage.getItem(KEY);
+  if (saved && PALETTES[saved]) palette = saved;
+  document.querySelectorAll('.palette-btn').forEach(b => {
+    const on = b.dataset.p === palette;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+}
+
+function savePalette() { localStorage.setItem(KEY, palette); }
+
+function rand(a, b) { return a + Math.random() * (b - a); }
+
+function initParticles() {
+  particles = [];
+  const colors = PALETTES[palette];
+  for (let i = 0; i < particleCount; i++) {
+    particles.push({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      c: colors[Math.floor(Math.random() * colors.length)],
+      life: rand(60, 300)
+    });
+  }
+}
+
+// 簡易ノイズ場（sin/cos 合成）
+function fieldAngle(x, y, t) {
+  const s = scale;
+  const a = Math.sin(x * s + t * 0.3) * Math.cos(y * s * 1.3 - t * 0.2);
+  const b = Math.cos(x * s * 0.7 - t * 0.15) + Math.sin(y * s * 1.1 + t * 0.25);
+  return (a + b) * Math.PI;
+}
+
+function step() {
+  if (!paused) {
+    // 残像 fade
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.05)';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.globalCompositeOperation = 'lighter';
+    for (const p of particles) {
+      const ang = fieldAngle(p.x, p.y, timeT);
+      const vx = Math.cos(ang) * 1.3;
+      const vy = Math.sin(ang) * 1.3;
+      const nx = p.x + vx;
+      const ny = p.y + vy;
+      ctx.strokeStyle = p.c;
+      ctx.lineWidth = 1.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(nx, ny);
+      ctx.stroke();
+      p.x = nx; p.y = ny;
+      p.life--;
+      // 寿命切れ or 画面外で再配置
+      if (p.life <= 0 || p.x < 0 || p.x > W || p.y < 0 || p.y > H) {
+        p.x = Math.random() * W;
+        p.y = Math.random() * H;
+        p.life = rand(60, 300);
+      }
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    timeT += 0.01;
+
+    const stat = document.getElementById('stat');
+    stat.innerHTML = `particles=${escapeHtml(String(particles.length))} · scale=${escapeHtml(scale.toFixed(4))} · ${escapeHtml(palette)}`;
+  }
+  requestAnimationFrame(step);
+}
+
+document.querySelectorAll('.palette-btn').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('.palette-btn').forEach(x => {
+    x.classList.remove('active'); x.setAttribute('aria-checked', 'false');
+  });
+  b.classList.add('active'); b.setAttribute('aria-checked', 'true');
+  palette = b.dataset.p;
+  savePalette();
+  initParticles();
+}));
+
+document.getElementById('count-slider').addEventListener('input', e => {
+  particleCount = parseInt(e.target.value);
+  document.getElementById('count-val').textContent = particleCount;
+  initParticles();
+});
+document.getElementById('scale-slider').addEventListener('input', e => {
+  scale = parseInt(e.target.value) / 1000;
+  document.getElementById('scale-val').textContent = scale.toFixed(4);
+});
+document.getElementById('reset-btn').addEventListener('click', () => {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  initParticles();
+});
+document.getElementById('export-btn').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.href = cv.toDataURL('image/png');
+  a.download = `flow-field-${Date.now()}.png`;
+  a.click();
+});
+document.getElementById('pause-btn').addEventListener('click', e => {
+  paused = !paused;
+  e.target.textContent = paused ? '▶ Play' : '⏸ Pause';
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === ' ' && e.target.tagName !== 'INPUT') {
+    e.preventDefault();
+    document.getElementById('pause-btn').click();
+  }
+  if (e.key === 'r' || e.key === 'R') document.getElementById('reset-btn').click();
+  if (e.key === 's' || e.key === 'S') document.getElementById('export-btn').click();
+});
+
+resize();
+loadPalette();
+initParticles();
+step();
+</script>
+</body>
+</html>
